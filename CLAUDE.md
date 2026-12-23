@@ -17,8 +17,8 @@ ClassTracker is a shared class calendar webapp. Build plan: 1 setup, 2 login, 3 
 
 ## Layout
 
-- `app.py`: entry point. Exposes `app = create_app()`, which Vercel and `flask --app app` both look for.
-- `classtracker/__init__.py`: `create_app()` loads config from env, wires extensions and blueprints, enforces login on every endpoint except `PUBLIC_ENDPOINTS` (and forces a password change when `must_change_password` is set), then runs `db.create_all()` and seeds the default admin. This runs on every cold start.
+- `app.py`: entry point. Exposes `app = create_app()`, which gunicorn (the web server, see `Dockerfile`) and `flask --app app` both look for.
+- `classtracker/__init__.py`: `create_app()` loads config from env, wires extensions and blueprints, enforces login on every endpoint except `PUBLIC_ENDPOINTS` (and forces a password change when `must_change_password` is set), then runs `db.create_all()` and seeds the default admin. This runs every time the server starts the app.
 - `classtracker/models.py`: the whole schema (users, subjects, enrollments, entries, entry_changes, announcements, announcement_dismissals).
 - One blueprint per feature area (`auth.py`, `accounts.py`, `subjects.py`, `entries.py`, `announcements.py`); `extensions.py` holds the shared `db`, `login_manager`, `csrf` objects. Admin-only views use `auth.admin_required` (the accounts blueprint applies it to every route via `before_request`; announcements applies it per route because `dismiss` is open to all users).
 - `/subjects/` renders a different template per role: admin management (`subjects/admin_index.html`) vs. user enrollment cards (`subjects/user_index.html`). Subject codes are stored uppercase, no spaces.
@@ -38,20 +38,22 @@ ClassTracker is a shared class calendar webapp. Build plan: 1 setup, 2 login, 3 
 - Tests: `admin_client` fixture in `tests/conftest.py` is logged in as admin with the first-login password change done; `switch_to_new_user` / `switch_to_admin` swap the logged-in account (`switch_to_new_user` turns on entry posting unless `allow_entries=False`).
 - Every POST form must include `<input type="hidden" name="csrf_token" value="{{ csrf_token() }}">` (Flask-WTF CSRFProtect).
 - Tests use in-memory SQLite with CSRF disabled (`tests/conftest.py`); keep models portable between SQLite and Postgres.
-- `requirements.txt`: runtime deps, which Vercel installs. `requirements-dev.txt` adds test tools.
-- Static assets come from CDNs (Bootstrap, FullCalendar). Anything self-hosted must go in `public/`, because Vercel serves static files from there, not from Flask's static folder.
+- `requirements.txt`: runtime deps. `requirements-server.txt` adds gunicorn (Docker image only; it doesn't run on Windows). `requirements-dev.txt` adds test tools.
+- Static assets come from CDNs (Bootstrap, FullCalendar). Anything self-hosted can go in `classtracker/static/`, Flask's normal static folder (already public in `PUBLIC_ENDPOINTS`).
 
 ## Stack
 
 - **Python + Flask** server with HTML templates (Jinja) and Bootstrap
 - **FullCalendar** for the monthly calendar view
-- **Postgres on Neon**, connected through Vercel's Storage integration. The connection string comes from the `DATABASE_URL` environment variable. Local development uses a separate Neon branch, not the production database.
+- **Postgres 18**. The live database is on the same server as the app and can't be reached from outside. The connection string comes from the `DATABASE_URL` environment variable. **Local development uses the `dev` branch of a Neon project**, never the live database. That project's `main` branch is an old copy of the live data that stopped on 2026-12-23: a fallback only, never the current data, and nothing should write to it.
 - **SQLAlchemy 2** (via Flask-SQLAlchemy), **Flask-Login** for sessions, **Flask-WTF** for CSRF
-- There are no migrations: `create_all()` only creates missing tables. To add a column to a table that already exists in Neon, add the model field *and* an entry to `ADDED_COLUMNS` in `classtracker/__init__.py`, which adds it on startup if it's missing. Anything beyond adding columns (renames, type changes) needs a manual `ALTER TABLE` on both the `dev` and production branches.
-- Deployed on **Vercel** (Python runtime, serverless), auto-deployed from GitHub `main`. The Vercel project's Framework Preset must be **Flask**; with "Other" every URL returns 404.
-- Regions: Vercel functions run in `iad1` (Washington, D.C.) and the Neon database is in `us-east-1`, so they sit next to each other, but users in the Philippines see about 0.4s per request. On 2026-10-04 the owner decided not to move to Singapore. Moving means both a new Neon project in `aws-ap-southeast-1` (Neon can't change a project's region) with the data copied over, and the Vercel Function Region set to `sin1`. Never move only one of the two.
-- Serverless means no local files persist between requests, so all state goes in Postgres and sessions use signed cookies.
-- Required env vars: `DATABASE_URL` and `SECRET_KEY`. Optional: `APP_TIMEZONE` (IANA name, default `Asia/Manila`, where the users are). Locally they're in `.env` (git-ignored; `DATABASE_URL` points to the Neon `dev` branch). On Vercel they're set in the project's Environment Variables.
+- There are no migrations: `create_all()` only creates missing tables. To add a column to a table that already exists, add the model field *and* an entry to `ADDED_COLUMNS` in `classtracker/__init__.py`, which adds it on startup if it's missing. Anything beyond adding columns (renames, type changes) needs a manual `ALTER TABLE` on both the Neon `dev` branch and the live database (on the server, by or with the owner, after a backup).
+- Runs in a Docker container on the owner's server (not Vercel any more). Everything about the server, going back to an older version included, is in the private `NYHA-Management` repository: `deploy/` and `docs/leave-vercel.md`. This repository is public, so never write anything about the server or any secret here.
+- Deploy: push to `main`, then GitHub → Actions → Deploy → Run workflow with `deploy` on (`gh workflow run deploy.yml -f deploy=true`). GitHub builds the image, runs the tests and tries the login page; the server starts it and goes back to the previous version if it isn't healthy. A push alone deploys nothing.
+- The app and its database must stay next to each other, because one page makes 5–6 trips to the database. Both are on the same server since 2026-12-23. Never move only one of the two. (Local development is slower: the `dev` branch is in `us-east-1`.)
+- Backups of the live database are made every hour and kept privately; how to restore is in the owner's private `NYHA-Management` repository.
+- The container is replaced on every deploy, so no local files persist: all state goes in Postgres and sessions use signed cookies.
+- Required env vars: `DATABASE_URL` and `SECRET_KEY`. Optional: `APP_TIMEZONE` (IANA name, default `Asia/Manila`, where the users are). Locally they're in `.env` (git-ignored; `DATABASE_URL` points to the Neon `dev` branch). On the server they're in a file that only its administrator can read (`set-secrets.sh` in `NYHA-Management`). `SECURE_COOKIES=1` (login cookie over HTTPS only) is set in the `Dockerfile`; never turn it on locally, where the site runs on plain http.
 - Passwords are stored as hashes only.
 
 ## Domain rules
@@ -69,12 +71,12 @@ ClassTracker is a shared class calendar webapp. Build plan: 1 setup, 2 login, 3 
 - Deleting a user keeps the entries they created.
 - Announcements: only the admin posts or deletes them (no editing; delete and repost). Each one shows on every page for every account, including accounts created later, until that user closes it. Closing is saved per account, so it stays closed on all devices. Every account can still reread all announcements, closed or not, on the Announcements tab. Plain text, line breaks kept.
 - Login: 5 wrong passwords in a row lock that account for 5 minutes (`users.failed_logins`, `users.locked_until`); an admin password reset lifts the lock.
-- Usage counts use, not logins: a student is active on a day if they loaded any page while logged in (background requests like the calendar feed or closing an announcement count too). "Online now" = active in the last 10 minutes (`ONLINE_WINDOW`); it's an estimate, since saves happen at most every 5 minutes. Counting started when the feature was deployed; earlier use isn't known. Never add polling, heartbeats, timers, cron jobs or auto-refresh for this (or anything else): Neon's free plan bills compute while the database is awake, and pings would keep it awake. Activity is recorded only during requests that happen anyway.
+- Usage counts use, not logins: a student is active on a day if they loaded any page while logged in (background requests like the calendar feed or closing an announcement count too). "Online now" = active in the last 10 minutes (`ONLINE_WINDOW`); it's an estimate, since saves happen at most every 5 minutes. Counting started when the feature was deployed; earlier use isn't known. Never add polling, heartbeats, timers, cron jobs or auto-refresh for this (or anything else): the server is small, and pings would load it for nothing. Activity is recorded only during requests that happen anyway.
 
 ## Repository
 
 - Remote: `origin` → https://github.com/arthurbetezjr/ClassTracker.git, default branch `main`
-- Live site: https://classtracker-coral.vercel.app/ (`classtracker.vercel.app` is someone else's project)
+- Live site: https://classtracker.nyharobotics.com/ (until Dec 2026: `classtracker-coral.vercel.app`)
 - Development happens on Windows (PowerShell).
 
 ## Working with the owner
