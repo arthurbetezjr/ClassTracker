@@ -1,0 +1,3 @@
+-r requirements.txt
+# The web server used in the Docker image (Linux only).
+gunicorn==23.0.0

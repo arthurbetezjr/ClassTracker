@@ -1,0 +1,80 @@
+# Builds ClassTracker's image, tries it out, and (only when asked) runs it on the server.
+# By hand for now: Actions > Deploy > Run workflow. Leave `deploy` off to only build and test.
+#
+# Secrets: VPS_HOST, VPS_USER, VPS_KNOWN_HOSTS, VPS_SSH_KEY (this repository's own user and key: on
+# the server it can only deploy this site). DATABASE_URL and SECRET_KEY are on the server, never here.
+# This repository is public: never print a secret, an address or a server name in a step.
+name: Deploy
+
+on:
+  workflow_dispatch:
+    inputs:
+      deploy:
+        description: Run the new build on the server
+        type: boolean
+        default: false
+
+concurrency:
+  group: deploy
+  cancel-in-progress: false # never interrupt a deploy halfway
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/arthurbetezjr/classtracker:${{ github.sha }}
+
+jobs:
+  image:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/build-push-action@v6
+        with:
+          context: .
+          load: true
+          tags: ${{ env.IMAGE }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+          provenance: false
+      - name: Test
+        run: docker run --rm -u root -v "$PWD:/src:ro" -w /src "$IMAGE" sh -c "pip install -q --root-user-action=ignore -r requirements-dev.txt && python -m pytest -q -p no:cacheprovider"
+      # With a throwaway database file inside the container.
+      - name: Try it out
+        run: |
+          docker run -d --name app -p 8000:8000 --memory 192m --security-opt no-new-privileges:true -e DATABASE_URL=sqlite:////tmp/smoke.db -e SECRET_KEY=smoke-test-only "$IMAGE"
+          for i in $(seq 30); do curl -fsS -o /dev/null http://127.0.0.1:8000/login 2>/dev/null && break; sleep 1; done
+          docker logs app 2>&1 | tail -n 20
+          docker stats --no-stream --format '{{.MemUsage}}' app
+          curl -fsS -D headers -o page http://127.0.0.1:8000/login
+          grep -q 'name="csrf_token"' page
+          grep -i '^set-cookie: session=' headers | grep -qi 'secure' || { echo "::error::The login cookie isn't HTTPS-only"; exit 1; }
+      - name: Upload the image
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          docker push -q "$IMAGE"
+
+  deploy:
+    needs: image
+    if: inputs.deploy
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Run it on the server
+        env:
+          KEY: ${{ secrets.VPS_SSH_KEY }}
+          KNOWN_HOSTS: ${{ secrets.VPS_KNOWN_HOSTS }}
+          HOST: ${{ secrets.VPS_HOST }}
+          LOGIN: ${{ secrets.VPS_USER }}
+          TOKEN: ${{ secrets.GITHUB_TOKEN }} # valid only during this run; the server keeps none
+        run: |
+          install -d -m 700 ~/.ssh
+          printf '%s\n' "$KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+          chmod 600 ~/.ssh/*
+          printf '%s' "$TOKEN" | ssh "$LOGIN@$HOST" "$IMAGE"

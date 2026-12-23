@@ -32,13 +32,14 @@ ADDED_COLUMNS = [
 
 
 def create_app(test_config=None):
-    load_dotenv()  # reads .env locally; on Vercel the variables are set in the dashboard
+    load_dotenv()  # reads .env locally; on the server the variables come from classtracker.env
     app = Flask(__name__)
     app.config.from_mapping(
         SECRET_KEY=os.environ.get("SECRET_KEY"),
         SQLALCHEMY_DATABASE_URI=_database_url(),
         SQLALCHEMY_ENGINE_OPTIONS={"pool_pre_ping": True},
-        SESSION_COOKIE_SECURE="VERCEL" in os.environ,
+        # HTTPS-only login cookie. The Dockerfile sets SECURE_COOKIES; local http://127.0.0.1 doesn't.
+        SESSION_COOKIE_SECURE=os.environ.get("SECURE_COOKIES") == "1" or "VERCEL" in os.environ,
         SESSION_COOKIE_SAMESITE="Lax",
         APP_TIMEZONE=os.environ.get("APP_TIMEZONE", "Asia/Manila"),
     )
@@ -46,7 +47,7 @@ def create_app(test_config=None):
         app.config.update(test_config)
     for name in ("SECRET_KEY", "SQLALCHEMY_DATABASE_URI"):
         if not app.config[name]:
-            raise RuntimeError(f"{name} is not configured (see .env / Vercel environment variables)")
+            raise RuntimeError(f"{name} is not configured (see .env, or classtracker.env on the server)")
 
     db.init_app(app)
     csrf.init_app(app)
