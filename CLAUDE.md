@@ -76,7 +76,7 @@ ClassTracker is a shared class calendar webapp. Build plan: 1 setup, 2 login, 3 
 ## Repository
 
 - Remote: `origin` → https://github.com/arthurbetezjr/ClassTracker.git, default branch `main`
-- Live site: https://classtracker.nyharobotics.com/ (until Dec 2026: `classtracker-coral.vercel.app`)
+- Live site: https://classtracker.arthurbetezjr.com/ (until Dec 2026: `classtracker-coral.vercel.app`)
 - Development happens on Windows (PowerShell).
 
 ## Working with the owner
