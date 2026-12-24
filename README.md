@@ -1,6 +1,6 @@
 # ClassTracker
 
-**Live:** https://classtracker.nyharobotics.com (until December 2026: `classtracker-coral.vercel.app`, which no longer works)
+**Live:** https://classtracker.arthurbetezjr.com (until December 2026: `classtracker-coral.vercel.app`, which no longer works)
 
 A shared class calendar. The admin manages subjects and accounts; users enroll in subjects and see meetings, tasks, and exams for those subjects on a monthly calendar. Users the admin has allowed can also add entries. The admin can also post announcements that appear for everyone until they close them.
 
